@@ -13,6 +13,7 @@ Repositorio: https://github.com/microcuenca/microcuenca-server — el firmware e
 
 ## Reglas
 - Idioma: español en código, comentarios, mensajes y documentación.
+- **Hacer commit y push de cada cambio terminado** (pruebas en Docker pasando), con mensajes en español. Nunca versionar `.env`, `config.toml` ni la base de datos.
 - `docs/` es compartida con microcuenca-sensors: si se cambia aquí, copiarla allá.
 - El contrato con el firmware está en `docs/PROTOCOLO.md`. Si cambia el registro de 32 B, los bits de error o las rutas,
   actualizar `src/modelo.rs` y el firmware (`main/tipos.h`, `main/registro.cpp`, `main/red.cpp`) a la vez.
