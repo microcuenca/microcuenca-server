@@ -139,6 +139,104 @@ pub struct Ping {
     pub sensores: Vec<DiagSensor>,
 }
 
+// ------------------------- Logs de errores ----------------------------
+
+/// Evento de error enviado por la estación (POST /api/v1/logs). Ver main/logs.cpp.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+pub struct EventoLog {
+    /// epoch UTC; puede ser aproximada o 0 si la estación no tenía hora.
+    pub ts: i64,
+    pub codigo: String,
+    #[serde(default)]
+    pub dato: i64,
+    #[serde(default)]
+    pub aux: i64,
+    pub sensor: Option<String>,
+    pub valor: Option<f64>,
+    /// Dirección del fallo en reinicios por excepción (hex).
+    pub epc: Option<String>,
+    pub extra: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PaqueteLogs {
+    pub estacion: String,
+    pub eventos: Vec<EventoLog>,
+}
+
+/// Motivo de reinicio del ESP8266 (rst_info.reason).
+pub fn motivo_reinicio(r: i64) -> &'static str {
+    match r {
+        0 => "encendido (corte de energía o batería agotada)",
+        1 => "watchdog de hardware",
+        2 => "excepción (crash del firmware)",
+        3 => "watchdog de software",
+        4 => "reinicio por software",
+        5 => "despertar de deep sleep",
+        6 => "reset externo (botón o pin RST)",
+        _ => "desconocido",
+    }
+}
+
+/// Reinicio causado por una falla del firmware.
+pub fn es_crash(e: &EventoLog) -> bool {
+    e.codigo == "reinicio" && matches!(e.dato, 1..=3)
+}
+
+/// true si el evento requiere atención inmediata.
+pub fn log_critico(e: &EventoLog) -> bool {
+    es_crash(e) || matches!(e.codigo.as_str(), "fs_fallo" | "pila_desbordada" | "memoria_llena")
+}
+
+/// Descripción legible de un evento.
+pub fn describir_log(e: &EventoLog) -> String {
+    let sensor = e.sensor.as_deref().unwrap_or("?");
+    match e.codigo.as_str() {
+        "reinicio" => {
+            let mut s = format!("reinicio: {}", motivo_reinicio(e.dato));
+            if e.dato == 2 {
+                s += &format!(" · exccause {} en {}", e.aux, e.epc.as_deref().unwrap_or("?"));
+            }
+            s
+        }
+        "sensor_falla" => format!(
+            "sensor {sensor} empezó a fallar ({}){}",
+            match e.aux {
+                1 => "sin respuesta",
+                2 => "fuera de rango",
+                _ => "estado desconocido",
+            },
+            e.valor.map(|v| format!(" · señal cruda {v:.4}")).unwrap_or_default()
+        ),
+        "sensor_recuperado" => format!("sensor {sensor} se recuperó tras {} lecturas fallidas", e.aux),
+        "wifi_fallo" => format!("no se pudo conectar al WiFi (estado {})", e.aux),
+        "ntp_fallo" => "no se pudo sincronizar la hora por NTP".into(),
+        "subida_fallo" => format!(
+            "falló la subida de datos (HTTP {}){}",
+            e.aux,
+            match e.aux {
+                -1 => " · servidor inalcanzable",
+                -2 => " · sin WiFi",
+                -3 => " · memoria flash no disponible",
+                _ => "",
+            }
+        ),
+        "ping_fallo" => format!("falló el ping de monitoreo (HTTP {})", e.aux),
+        "fs_fallo" => format!(
+            "error de la memoria flash al {}",
+            if e.dato == 0 { "montar el sistema de archivos" } else { "escribir" }
+        ),
+        "pila_desbordada" => "la pila RTC se desbordó: se perdió una medición".into(),
+        "memoria_llena" => "memoria llena: se descartaron las mediciones más antiguas".into(),
+        "bateria_baja" => format!(
+            "batería baja{}: red suspendida, solo mediciones",
+            e.valor.map(|v| format!(" ({v:.2} V)")).unwrap_or_default()
+        ),
+        "logs_perdidos" => format!("se perdieron {} eventos de log por falta de espacio", e.aux),
+        otro => format!("evento {otro}"),
+    }
+}
+
 // --------------------------- Catálogos --------------------------------
 
 #[allow(dead_code)] // etiqueta y unidad documentan el catálogo para futuros reportes

@@ -1,7 +1,7 @@
 //! Panel HTML (sin JavaScript ni recursos externos).
 use crate::analisis::{Alerta, Gravedad, ResumenDia};
 use crate::config::Estacion;
-use crate::db::PingGuardado;
+use crate::db::{LogGuardado, PingGuardado};
 use chrono::{DateTime, FixedOffset};
 
 pub struct VistaEstacion<'a> {
@@ -10,6 +10,8 @@ pub struct VistaEstacion<'a> {
     pub ping: Option<PingGuardado>,
     pub envio_pedido: bool,
     pub alertas: Vec<Alerta>,
+    /// Últimos eventos de error (más recientes primero).
+    pub logs: Vec<LogGuardado>,
     pub dias: Vec<ResumenDia>,
 }
 
@@ -140,6 +142,26 @@ pub fn pagina(vistas: &[VistaEstacion], tz: &FixedOffset, generado: i64) -> Stri
             h += "</tbody></table></div>";
         }
 
+        // ---- Registro de errores enviado por la estación
+        h += "<h3>Registro de errores de la estación</h3>";
+        if v.logs.is_empty() {
+            h += "<p class=\"meta\">Sin eventos registrados.</p>";
+        } else {
+            h += "<div class=\"tabla\"><table><thead><tr><th>Hora del evento</th><th>Recibido</th><th>Evento</th></tr></thead><tbody>";
+            for l in &v.logs {
+                // Hora del evento: si la estación no tenía hora, se muestra la de recepción.
+                let cuando = if l.evento.ts >= 1_704_067_200 { hora(l.evento.ts) } else { format!("{} (aprox.)", hora(l.recibido)) };
+                let cl = if l.critico { "c" } else if l.evento.codigo == "sensor_recuperado" { "ok" } else { "a" };
+                h += &format!(
+                    "<tr><td>{}</td><td>{}</td><td class=\"{cl}\" style=\"text-align:left;white-space:normal\">{}</td></tr>",
+                    cuando,
+                    hora(l.recibido),
+                    esc(&l.descripcion)
+                );
+            }
+            h += "</tbody></table></div>";
+        }
+
         // ---- Resumen diario
         h += "<h3>Últimos 14 días</h3>";
         if v.dias.is_empty() {
@@ -186,7 +208,8 @@ pub fn pagina(vistas: &[VistaEstacion], tz: &FixedOffset, generado: i64) -> Stri
              <a href=\"/api/v1/weap.csv?estacion={id}&variable=radiacion\">radiación</a>, \
              <a href=\"/api/v1/weap.csv?estacion={id}&variable=fraccion_sol\">fracción de sol</a> · \
              <a href=\"/api/v1/diario?estacion={id}\">JSON diario</a> · \
-             <a href=\"/api/v1/estaciones/{id}/pings\">historial de pings</a></p>"
+             <a href=\"/api/v1/estaciones/{id}/pings\">historial de pings</a> · \
+             <a href=\"/api/v1/estaciones/{id}/logs\">logs de errores</a></p>"
         );
         h += "</section>";
     }

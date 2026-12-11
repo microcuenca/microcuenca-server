@@ -1,6 +1,6 @@
 //! Análisis: resúmenes diarios, caudal por curva nivel-caudal y alertas.
 use crate::config::{Curva, Estacion, Umbrales};
-use crate::db::PingGuardado;
+use crate::db::{LogGuardado, PingGuardado};
 use crate::modelo::{Muestra, ERRORES, ERR_HORA_APROX, ERR_SIMULADO, PARAMETROS};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::Serialize;
@@ -182,6 +182,8 @@ pub struct EstadoEstacion<'a> {
     pub ultimo_contacto: Option<i64>,
     pub ultimo_ping: Option<&'a PingGuardado>,
     pub muestras_por_dia: u32,
+    /// Logs de error recibidos en los últimos 7 días.
+    pub logs_recientes: &'a [LogGuardado],
 }
 
 /// Revisa la estación: conectividad, auditoría de cada sensor (último ping),
@@ -232,6 +234,25 @@ pub fn alertas(est: &Estacion, u: &Umbrales, s: &EstadoEstacion, ahora: i64, hoy
             if p.hora_valida == Some(false) {
                 a.push(aviso("la estación no tiene hora válida (revisar DS3231 o NTP)".into()));
             }
+        }
+    }
+
+    // ---- Logs de errores de los últimos 7 días
+    let crashes: Vec<&LogGuardado> = s.logs_recientes.iter().filter(|l| crate::modelo::es_crash(&l.evento)).collect();
+    if let Some(ultimo) = crashes.first() {
+        a.push(critica(format!(
+            "{} reinicio(s) anormal(es) en 7 días; el último: {}",
+            crashes.len(),
+            ultimo.descripcion
+        )));
+    }
+    let cortes = s.logs_recientes.iter().filter(|l| l.evento.codigo == "reinicio" && l.evento.dato == 0).count();
+    if cortes > 0 {
+        a.push(aviso(format!("{cortes} arranque(s) por corte de energía en 7 días (revisar batería y panel)")));
+    }
+    for codigo in ["fs_fallo", "pila_desbordada", "memoria_llena"] {
+        if let Some(l) = s.logs_recientes.iter().find(|l| l.evento.codigo == codigo) {
+            a.push(critica(l.descripcion.clone()));
         }
     }
 
@@ -366,7 +387,7 @@ mod pruebas {
         };
         let s = EstadoEstacion {
             ultimo_dia: None, ultima_muestra: None, ultimo_contacto: Some(1_000_000),
-            ultimo_ping: Some(&ping), muestras_por_dia: 96,
+            ultimo_ping: Some(&ping), muestras_por_dia: 96, logs_recientes: &[],
         };
         let a = alertas(&est, &u, &s, 1_000_000 + 3600, NaiveDate::from_ymd_opt(2026, 12, 11).unwrap());
         let criticas: Vec<_> = a.iter().filter(|x| x.gravedad == Gravedad::Critica).collect();

@@ -61,10 +61,12 @@ async fn main() {
         .route("/api/v1/lecturas.bin", post(recibir_binario))
         .route("/api/v1/lecturas", post(recibir_json))
         .route("/api/v1/ping", post(recibir_ping))
+        .route("/api/v1/logs", post(recibir_logs))
         // Panel y API (MC_API_TOKEN)
         .route("/", get(panel))
         .route("/api/v1/estaciones", get(listar_estaciones))
         .route("/api/v1/estaciones/{id}/pings", get(historial_pings))
+        .route("/api/v1/estaciones/{id}/logs", get(historial_logs))
         .route("/api/v1/estaciones/{id}/forzar-envio", post(forzar_envio))
         .route("/api/v1/diario", get(diario_json))
         .route("/api/v1/muestras.csv", get(muestras_csv))
@@ -229,6 +231,33 @@ async fn recibir_ping(
     }
 }
 
+/// Logs de errores de la estación. Responde `procesados == N` para que la
+/// estación borre lo enviado; los reenvíos se deduplican.
+async fn recibir_logs(
+    State(app): State<App>,
+    EstacionAutenticada(id): EstacionAutenticada,
+    Json(p): Json<modelo::PaqueteLogs>,
+) -> Response {
+    if p.estacion != id {
+        return error(StatusCode::FORBIDDEN, "el token no corresponde a esa estación");
+    }
+    if p.eventos.len() > 256 {
+        return error(StatusCode::BAD_REQUEST, "máximo 256 eventos por envío");
+    }
+    for e in p.eventos.iter().filter(|e| modelo::log_critico(e)) {
+        eprintln!("[{id}] LOG CRÍTICO: {}", modelo::describir_log(e));
+    }
+    let t = ahora();
+    let id2 = id.clone();
+    match bd(&app, move |c| db::insertar_logs(c, &id2, &p.eventos, t)).await {
+        Ok(r) => {
+            println!("[{id}] logs: {} recibidos, {} nuevos", r.procesados, r.nuevos);
+            Json(r).into_response()
+        }
+        Err(e) => e,
+    }
+}
+
 // ------------------------------ Sesión del panel ---------------------
 
 #[derive(Deserialize)]
@@ -321,6 +350,17 @@ async fn historial_pings(_: AccesoApi, State(app): State<App>, Path(id): Path<St
     }
     let limite = q.limite.unwrap_or(50).min(1000);
     match bd(&app, move |c| db::pings(c, &id, limite)).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e,
+    }
+}
+
+async fn historial_logs(_: AccesoApi, State(app): State<App>, Path(id): Path<String>, Query(q): Query<Limite>) -> Response {
+    if app.cfg.estacion(&id).is_none() {
+        return error(StatusCode::NOT_FOUND, "estación desconocida");
+    }
+    let limite = q.limite.unwrap_or(100).min(2000);
+    match bd(&app, move |c| db::logs(c, &id, 0, limite)).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => e,
     }
@@ -432,12 +472,14 @@ async fn panel(_: AccesoPanel, State(app): State<App>) -> Response {
             Err(r) => return r,
         };
         let id = e.id.clone();
-        let (contacto, ping, ultima, pedido) = match bd(&app, move |c| {
+        let hace_7_dias = t - 7 * 86_400;
+        let (contacto, ping, ultima, pedido, logs) = match bd(&app, move |c| {
             Ok((
                 db::ultimo_contacto(c, &id)?,
                 db::pings(c, &id, 1)?.into_iter().next(),
                 db::ultima_muestra(c, &id)?,
                 db::envio_pendiente(c, &id)?,
+                db::logs(c, &id, hace_7_dias, 200)?,
             ))
         })
         .await
@@ -453,6 +495,7 @@ async fn panel(_: AccesoPanel, State(app): State<App>) -> Response {
             ultimo_contacto: contacto,
             ultimo_ping: ping.as_ref(),
             muestras_por_dia: app.cfg.muestras_por_dia_esperadas,
+            logs_recientes: &logs,
         };
         let alertas = analisis::alertas(e, &app.cfg.umbrales, &estado, t, hoy);
         vistas.push(reporte::VistaEstacion {
@@ -461,6 +504,7 @@ async fn panel(_: AccesoPanel, State(app): State<App>) -> Response {
             ping,
             envio_pedido: pedido,
             alertas,
+            logs: logs.into_iter().take(15).collect(),
             dias,
         });
     }

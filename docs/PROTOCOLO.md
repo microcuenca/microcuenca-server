@@ -107,13 +107,43 @@ Hay una alternativa en JSON, `POST /api/v1/lecturas`, para pruebas e integracion
 
 Respuesta: `{"ok":true,"forzar_envio":false}`. Si es `true`, la estación sube su cola en ese mismo despertar.
 
-## 4. API de consulta (token `MC_API_TOKEN`)
+## 4. Logs de errores: `POST /api/v1/logs`
+
+La estación registra **cambios de estado**, no cada lectura fallida: un sensor que empieza a fallar o que se recupera, reinicios anormales, fallos de red y fallos de memoria. Cada evento ocupa 12 B en RTC o flash (`EventoLog` en `main/tipos.h`). Los eventos se envían después de los datos de los sensores, en lotes de hasta 16.
+
+```json
+{"estacion":"E1","eventos":[
+  {"ts":1797030782,"codigo":"reinicio","dato":2,"aux":28,"epc":"0x40201234"},
+  {"ts":1797030782,"codigo":"sensor_falla","dato":10,"aux":1,"sensor":"reloj"},
+  {"ts":1797031000,"codigo":"subida_fallo","dato":0,"aux":-1,"extra":2}]}
+```
+
+| `codigo` | `dato` | `aux` | Otros campos |
+|---|---|---|---|
+| `reinicio` | Motivo: 0 encendido, 1 watchdog HW, 2 excepción, 3 watchdog SW, 6 reset externo | exccause | `epc` |
+| `sensor_falla` | SensorId | 1 sin respuesta, 2 fuera de rango | `sensor`, `valor` (señal cruda) |
+| `sensor_recuperado` | SensorId | Lecturas fallidas acumuladas | `sensor` |
+| `wifi_fallo` | — | `WiFi.status()` | — |
+| `ntp_fallo` | — | — | — |
+| `subida_fallo` | — | Código HTTP (-1 servidor inalcanzable, -2 sin WiFi, -3 sin flash) | `extra` |
+| `ping_fallo` | — | Código HTTP | — |
+| `fs_fallo` | 0 montar, 1 escribir | — | — |
+| `pila_desbordada`, `memoria_llena` | — | — | — |
+| `bateria_baja` | — | — | `valor` (V) |
+| `logs_perdidos` | — | Eventos descartados | — |
+
+Respuesta: `{"procesados":N,"nuevos":n}`. La estación borra sus logs solo si `procesados` coincide con lo que envió. Si los reenvía, el servidor los deduplica por (estación, ts, codigo, dato, aux).
+
+Un reinicio por excepción o watchdog marca `BANDERA_LOG_CRITICO`: la estación contacta al servidor en ese mismo despertar, sin esperar el ping de las 6 h.
+
+## 5. API de consulta (token `MC_API_TOKEN`)
 
 | Ruta | Descripción |
 |---|---|
 | `GET /` | Panel HTML. Sin sesión, redirige a `/acceso` |
 | `GET /api/v1/estaciones` | Estaciones, último contacto y último ping |
 | `GET /api/v1/estaciones/{id}/pings?limite=50` | Historial de pings (auditoría) |
+| `GET /api/v1/estaciones/{id}/logs?limite=100` | Logs de errores de la estación, con descripción y gravedad |
 | `POST /api/v1/estaciones/{id}/forzar-envio` | Pide a la estación que suba lo pendiente en su próximo ping |
 | `GET /api/v1/diario?estacion=E1&desde=AAAA-MM-DD&hasta=AAAA-MM-DD` | Resumen diario en JSON |
 | `GET /api/v1/muestras.csv?estacion=E1` | Muestras crudas, con el caudal calculado |

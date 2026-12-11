@@ -1,5 +1,5 @@
 //! Base de datos SQLite: muestras, lotes recibidos, pings y comandos.
-use crate::modelo::{Muestra, Ping};
+use crate::modelo::{EventoLog, Muestra, Ping};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub fn abrir(ruta: &str) -> rusqlite::Result<Connection> {
@@ -31,6 +31,15 @@ pub fn abrir(ruta: &str) -> rusqlite::Result<Connection> {
              datos TEXT NOT NULL            -- ping completo (JSON)
          );
          CREATE INDEX IF NOT EXISTS idx_pings ON pings (estacion, recibido);
+         CREATE TABLE IF NOT EXISTS logs (
+             id INTEGER PRIMARY KEY,
+             estacion TEXT NOT NULL, recibido INTEGER NOT NULL,
+             ts INTEGER NOT NULL, codigo TEXT NOT NULL, dato INTEGER NOT NULL, aux INTEGER NOT NULL,
+             sensor TEXT, valor REAL, epc TEXT, extra INTEGER
+         );
+         -- La estación reenvía si no recibe confirmación: no duplicar.
+         CREATE UNIQUE INDEX IF NOT EXISTS uq_logs ON logs (estacion, ts, codigo, dato, aux);
+         CREATE INDEX IF NOT EXISTS idx_logs ON logs (estacion, recibido);
          CREATE TABLE IF NOT EXISTS comandos (
              estacion TEXT PRIMARY KEY,
              forzar_envio INTEGER NOT NULL DEFAULT 0,
@@ -94,6 +103,67 @@ pub fn insertar_lote(
     ])?;
     tx.commit()?;
     Ok(r)
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+pub struct ResultadoLogs {
+    pub procesados: usize,
+    pub nuevos: usize,
+}
+
+/// Guarda eventos de error (idempotente).
+pub fn insertar_logs(c: &mut Connection, estacion: &str, eventos: &[EventoLog], ahora: i64) -> rusqlite::Result<ResultadoLogs> {
+    let mut r = ResultadoLogs { procesados: eventos.len(), nuevos: 0 };
+    let tx = c.transaction()?;
+    {
+        let mut st = tx.prepare_cached(
+            "INSERT OR IGNORE INTO logs (estacion, recibido, ts, codigo, dato, aux, sensor, valor, epc, extra)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?;
+        for e in eventos {
+            r.nuevos += st.execute(params![
+                estacion, ahora, e.ts, e.codigo, e.dato, e.aux, e.sensor, e.valor, e.epc, e.extra
+            ])?;
+        }
+    }
+    tx.commit()?;
+    Ok(r)
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LogGuardado {
+    pub recibido: i64,
+    #[serde(flatten)]
+    pub evento: EventoLog,
+    pub descripcion: String,
+    pub critico: bool,
+}
+
+/// Logs de una estación, más recientes primero. `desde`: recibidos a partir de ese epoch.
+pub fn logs(c: &Connection, estacion: &str, desde: i64, limite: u32) -> rusqlite::Result<Vec<LogGuardado>> {
+    let mut st = c.prepare_cached(
+        "SELECT recibido, ts, codigo, dato, aux, sensor, valor, epc, extra FROM logs
+         WHERE estacion = ?1 AND recibido >= ?2 ORDER BY recibido DESC, ts DESC, id DESC LIMIT ?3",
+    )?;
+    let filas = st.query_map(params![estacion, desde, limite], |f| {
+        let evento = EventoLog {
+            ts: f.get(1)?,
+            codigo: f.get(2)?,
+            dato: f.get(3)?,
+            aux: f.get(4)?,
+            sensor: f.get(5)?,
+            valor: f.get(6)?,
+            epc: f.get(7)?,
+            extra: f.get(8)?,
+        };
+        Ok(LogGuardado {
+            recibido: f.get(0)?,
+            descripcion: crate::modelo::describir_log(&evento),
+            critico: crate::modelo::log_critico(&evento),
+            evento,
+        })
+    })?;
+    filas.collect()
 }
 
 /// Guarda el ping y devuelve (y limpia) el pedido de forzar envío.
@@ -170,11 +240,12 @@ pub fn ultima_muestra(c: &Connection, estacion: &str) -> rusqlite::Result<Option
     }
 }
 
-/// Último contacto de cualquier tipo (lote o ping).
+/// Último contacto de cualquier tipo (lote, ping o logs).
 pub fn ultimo_contacto(c: &Connection, estacion: &str) -> rusqlite::Result<Option<i64>> {
     c.query_row(
         "SELECT MAX(r) FROM (SELECT MAX(recibido) AS r FROM lotes WHERE estacion = ?1
-                             UNION ALL SELECT MAX(recibido) FROM pings WHERE estacion = ?1)",
+                             UNION ALL SELECT MAX(recibido) FROM pings WHERE estacion = ?1
+                             UNION ALL SELECT MAX(recibido) FROM logs WHERE estacion = ?1)",
         params![estacion],
         |f| f.get(0),
     )
@@ -199,4 +270,28 @@ pub fn pings(c: &Connection, estacion: &str, limite: u32) -> rusqlite::Result<Ve
         }
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn evento(ts: i64, codigo: &str, dato: i64) -> EventoLog {
+        EventoLog { ts, codigo: codigo.into(), dato, aux: 0, sensor: None, valor: None, epc: None, extra: None }
+    }
+
+    #[test]
+    fn logs_idempotentes_y_descritos() {
+        let mut c = abrir(":memory:").unwrap();
+        let ev = vec![evento(1_797_000_000, "reinicio", 2), evento(1_797_000_100, "wifi_fallo", 0)];
+        let r = insertar_logs(&mut c, "E1", &ev, 1_797_000_200).unwrap();
+        assert_eq!((r.procesados, r.nuevos), (2, 2));
+        let r = insertar_logs(&mut c, "E1", &ev, 1_797_000_300).unwrap(); // reenvío
+        assert_eq!((r.procesados, r.nuevos), (2, 0));
+        let l = logs(&c, "E1", 0, 10).unwrap();
+        assert_eq!(l.len(), 2);
+        let crash = l.iter().find(|x| x.evento.codigo == "reinicio").unwrap();
+        assert!(crash.critico);
+        assert!(crash.descripcion.contains("excepción"));
+    }
 }

@@ -45,8 +45,8 @@ Detalle completo en [docs/PROTOCOLO.md](docs/PROTOCOLO.md).
 
 | Ruta | Token |
 |---|---|
-| `POST /api/v1/lecturas.bin` (webhook binario), `POST /api/v1/lecturas` (JSON), `POST /api/v1/ping` | Estación |
-| `GET /`, `GET /api/v1/estaciones`, `GET /api/v1/estaciones/{id}/pings`, `POST /api/v1/estaciones/{id}/forzar-envio`, `GET /api/v1/diario`, `GET /api/v1/muestras.csv`, `GET /api/v1/weap.csv` | API |
+| `POST /api/v1/lecturas.bin` (webhook binario), `POST /api/v1/lecturas` (JSON), `POST /api/v1/ping`, `POST /api/v1/logs` (errores de la estación) | Estación |
+| `GET /`, `GET /api/v1/estaciones`, `GET /api/v1/estaciones/{id}/pings`, `GET /api/v1/estaciones/{id}/logs`, `POST /api/v1/estaciones/{id}/forzar-envio`, `GET /api/v1/diario`, `GET /api/v1/muestras.csv`, `GET /api/v1/weap.csv` | API |
 | `GET /salud` | Pública |
 
 ## Análisis
@@ -57,6 +57,7 @@ Detalle completo en [docs/PROTOCOLO.md](docs/PROTOCOLO.md).
 - **Alertas:**
   - Por sensor, según el ping: sin respuesta o fuera de rango; pasa a crítica tras N lecturas fallidas seguidas.
   - De la estación: sin contacto o sin ping, batería baja, registros pendientes, memoria, calibración vencida.
+  - De los logs de errores (últimos 7 días): reinicios por crash o watchdog, cortes de energía, errores de flash.
   - De calidad del agua: pH, oxígeno disuelto y turbidez.
 
 ## Estructura

@@ -24,7 +24,7 @@ Cada despertar ejecuta una **pila de tareas** (LIFO, `main/tareas.cpp`). Cada ta
 
 ```
 ENCENDER → MEDIR_TEMP → MEDIR_AIRE → MEDIR_CALIDAD → MEDIR_CAMPO → APAGAR → MEDIR_LLUVIA
-   → APILAR ──(decide)──► [CONECTAR → SINCRONIZAR] → [VOLCAR] → [PING] → [SUBIR] → [DESCONECTAR] → DORMIR
+   → APILAR ──(decide)──► [CONECTAR → SINCRONIZAR] → [VOLCAR] → [PING] → [SUBIR] → [LOGS] → [DESCONECTAR] → DORMIR
 ```
 
 - `APILAR` codifica la muestra en un **registro binario de 32 bytes** y la guarda en la **pila de la memoria RTC** (12 posiciones). Esa memoria se conserva mientras la placa duerme. Después, `APILAR` agrega a la pila las tareas que hagan falta.
@@ -65,6 +65,25 @@ También informa el estado de la estación: batería, señal WiFi, memoria libre
 
 Con esos datos el panel muestra una tabla por sensor y genera alertas. Por ejemplo: «sensor ph: sin respuesta (5 lecturas seguidas)» es crítica a partir de `fallos_sensor_critico`. Si la estación pasa más de 8 horas sin hacer ping, se marca como sospechosa.
 
+### Logs de errores
+
+La estación también lleva un registro de errores (`main/logs.cpp`).
+
+- **Qué registra:** solo cambios de estado, para no llenar la memoria con el mismo error cada 15 minutos:
+  - un sensor que empieza a fallar o que se recupera;
+  - reinicios anormales, con su motivo y la dirección del crash;
+  - fallos de WiFi, NTP, ping y subida;
+  - errores de la flash;
+  - batería baja.
+- **Cómo se guarda:** en una pila de 6 eventos en RTC, que pasa a `/logs.bin` junto con las mediciones.
+- **Cuándo se envía:** `T_LOGS` corre después de `T_SUBIR`, porque los datos de los sensores van primero.
+- **Si hubo un crash:** la estación contacta al servidor en ese mismo despertar.
+- **Si se llena la memoria:** se descartan logs, nunca mediciones, y se informa cuántos se perdieron.
+
+El panel muestra el «Registro de errores de la estación» y genera alertas:
+- **Crítica:** reinicios por excepción o watchdog, y errores de flash.
+- **Aviso:** arranques por corte de energía.
+
 ## 3. Servidor
 
 - **Ingesta idempotente:** la clave es (estación, ts), así que los reenvíos no duplican datos.
@@ -86,7 +105,7 @@ Con esos datos el panel muestra una tabla por sensor y genera alertas. Por ejemp
 
 | Ruta | Credencial |
 |---|---|
-| `POST /api/v1/lecturas.bin`, `/api/v1/lecturas`, `/api/v1/ping` | `Authorization: Bearer <token de la estación>` y `X-Estacion: <id>`. El token de una estación no sirve para otra. |
+| `POST /api/v1/lecturas.bin`, `/api/v1/lecturas`, `/api/v1/ping`, `/api/v1/logs` | `Authorization: Bearer <token de la estación>` y `X-Estacion: <id>`. El token de una estación no sirve para otra. |
 | `GET /`, `/api/v1/*` (lectura y comandos) | `Authorization: Bearer <MC_API_TOKEN>`, o la cookie de sesión del panel (HttpOnly, SameSite=Strict) |
 | `GET /salud` | Pública (healthcheck) |
 
