@@ -1,0 +1,35 @@
+# Configuración del servidor. Copiar como config.toml y ajustar.
+# Los TOKENS no van aquí: se pasan por variables de entorno (ver .env.example).
+puerto = 8080
+base_datos = "/datos/microcuenca.db"   # en Docker vive en el volumen "datos"
+zona_horaria_horas = -6                # Guatemala (UTC-6): define dónde empieza cada día
+muestras_por_dia_esperadas = 96        # 1 cada 15 min
+cookie_segura = false                  # true cuando el panel esté detrás de HTTPS
+
+[umbrales]
+ph_min = 6.5
+ph_max = 8.5
+od_min_mg_l = 5.0
+turbidez_max_ntu = 100.0
+bateria_min_v = 11.8
+horas_sin_datos = 26
+horas_sin_ping = 8                     # la estación hace ping cada 6 h
+dias_calibracion = 90
+completitud_min = 0.8
+fallos_sensor_critico = 3              # lecturas fallidas seguidas para alerta crítica
+
+# Una sección por estación. Token: variable de entorno MC_TOKEN_<ID> (p. ej. MC_TOKEN_E1).
+# Coordenadas, altitud y curva son VALORES DE EJEMPLO: reemplazar con datos de campo.
+[[estaciones]]
+id = "E1"
+nombre = "Estación 1"
+altitud_m = 1500.0
+latitud = 14.60
+longitud = -90.50
+fecha_calibracion = "2026-12-01"
+
+# Curva nivel-caudal Q = a * (h - h0)^b  (m³/s, h en m). Se ajusta con aforos.
+[estaciones.curva]
+a = 2.5
+h0 = 0.10
+b = 1.6

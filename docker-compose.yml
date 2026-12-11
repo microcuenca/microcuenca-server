@@ -1,0 +1,21 @@
+# docker compose up -d --build     -> panel en http://localhost:8080
+services:
+  servidor:
+    build: .
+    image: microcuenca-servidor:latest
+    container_name: microcuenca-servidor
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file: .env                     # MC_API_TOKEN y MC_TOKEN_<ID> (ver .env.example)
+    volumes:
+      - ./config.toml:/config/config.toml:ro
+      - datos:/datos                   # base de datos SQLite persistente
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  datos:
